@@ -1,0 +1,55 @@
+{
+ "note": "H1 đo khi KHÔNG có index (parent_tconst, season_number)",
+ "id": "H1",
+ "clause": "HAVING",
+ "control": false,
+ "title": "Điều kiện trên giá trị gốc đặt ở HAVING max(...) so với chuyển xuống WHERE",
+ "why": "`HAVING max(season_number) >= 10` chỉ lọc SAU khi đã gom nhóm toàn bộ 7,5 triệu dòng. Vì chỉ chọn `parent_tconst`, 'có ít nhất một tập thuộc mùa ≥ 10' tương đương với việc lọc từng dòng ngay từ đầu bằng WHERE: lọc sớm thì lượng dữ liệu đi vào GROUP BY nhỏ hơn rất nhiều (và dùng được index `idx_episode_season`). Lưu ý: mức cải thiện phụ thuộc bộ index có sẵn, xem mục 'Độ nhạy' trong báo cáo.",
+ "slow_sql": "SELECT parent_tconst\nFROM title_episode\nGROUP BY parent_tconst\nHAVING max(season_number) >= 10;",
+ "fast_sql": "SELECT parent_tconst\nFROM title_episode\nWHERE season_number >= 10\nGROUP BY parent_tconst;",
+ "output_rows": 65491,
+ "same_output": true,
+ "slow_s": [
+  3.204399237999951,
+  3.291324700000132,
+  3.1338313989999733,
+  3.6257406330000777,
+  3.8076315089999753
+ ],
+ "fast_s": [
+  0.1529017959999237,
+  0.10852516399995693,
+  0.13833559600016088,
+  0.1501706600001853,
+  0.10811780800008819
+ ],
+ "slow_median": 3.291324700000132,
+ "fast_median": 0.13833559600016088,
+ "speedup": 23.7923195125881,
+ "slow_plan": "Finalize GroupAggregate  (cost=1000.46..382408.78 rows=60713 width=10) (actual time=172.173..3905.149 rows=65491 loops=1)\n  Group Key: parent_tconst\n  Filter: (max(season_number) >= 10)\n  Rows Removed by Filter: 170961\n  Buffers: shared hit=7529630\n  ->  Gather Merge  (cost=1000.46..378310.65 rows=364278 width=14) (actual time=171.721..3844.396 rows=236563 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=7529630\n        ->  Partial GroupAggregate  (cost=0.43..335263.91 rows=182139 width=14) (actual time=7.754..2561.119 rows=78854 loops=3)\n              Group Key: parent_tconst\n              Buffers: shared hit=7529630\n              ->  Parallel Index Scan using idx_episode_parent on title_episode  (cost=0.43..317764.11 rows=3135682 width=14) (actual time=0.025..2210.428 rows=2508453 loops=3)\n                    Buffers: shared hit=7529630\nSettings: search_path = 'imdb'\nPlanning Time: 0.099 ms\nJIT:\n  Functions: 19\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 1.182 ms, Inlining 0.000 ms, Optimization 0.675 ms, Emission 13.676 ms, Total 15.533 ms\nExecution Time: 3909.172 ms",
+ "fast_plan": "HashAggregate  (cost=59832.15..60504.46 rows=67231 width=10) (actual time=90.822..99.433 rows=65491 loops=1)\n  Group Key: parent_tconst\n  Batches: 1  Memory Usage: 5649kB\n  Buffers: shared hit=42189\n  ->  Bitmap Heap Scan on title_episode  (cost=931.05..59623.56 rows=83435 width=10) (actual time=12.585..62.482 rows=79591 loops=1)\n        Recheck Cond: (season_number >= 10)\n        Heap Blocks: exact=42119\n        Buffers: shared hit=42189\n        ->  Bitmap Index Scan on idx_episode_season  (cost=0.00..910.19 rows=83435 width=0) (actual time=5.698..5.698 rows=79591 loops=1)\n              Index Cond: (season_number >= 10)\n              Buffers: shared hit=70\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=4\nPlanning Time: 0.133 ms\nExecution Time: 102.449 ms",
+ "slow_sum": {
+  "execution_ms": 3909.172,
+  "scans": [
+   "Index Scan idx_episode_parent"
+  ],
+  "aggregates": [
+   "Finalize GroupAggregate",
+   "Partial GroupAggregate"
+  ],
+  "shared_read": 0,
+  "disk_spill": false
+ },
+ "fast_sum": {
+  "execution_ms": 102.449,
+  "scans": [
+   "Bitmap Heap Scan on title_episode",
+   "Bitmap Index Scan on idx_episode_season"
+  ],
+  "aggregates": [
+   "HashAggregate"
+  ],
+  "shared_read": 0,
+  "disk_spill": false
+ }
+}

@@ -1,0 +1,4 @@
+title.basics.tsv.gz       10,000,000 dòng    45.5s    199.8 MiB
+title.ratings.tsv.gz       1,687,555 dòng     2.4s      9.4 MiB
+title.episode.tsv.gz       7,525,359 dòng    12.6s     65.4 MiB
+Xong. Tổng 19,212,914 dòng trong /home/claude/big-data-sql-loading/data/imdb

@@ -1,0 +1,490 @@
+{
+ "config": {
+  "server_version": "16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)",
+  "work_mem": "4MB",
+  "shared_buffers": "1GB",
+  "max_parallel_workers_per_gather": "2",
+  "random_page_cost": "4"
+ },
+ "row_counts": {
+  "title_basics": 10000000,
+  "title_ratings": 1687555,
+  "title_episode": 7525359
+ },
+ "runs": 5,
+ "results": [
+  {
+   "id": "W1",
+   "clause": "WHERE",
+   "control": false,
+   "title": "Lọc theo tiền tố chuỗi: hàm trên cột (substr) so với LIKE 'tiền_tố%'",
+   "why": "`substr(cột, …)` bọc cột trong một hàm nên PostgreSQL không dùng được B-tree trên `primary_title`, buộc đọc tuần tự toàn bảng rồi tính hàm cho từng dòng. `LIKE 'tiền_tố%'` được chuyển thành khoảng `>= 'The Kalo' AND < 'The Kalp'` nên đi thẳng vào index (điều kiện: collation C hoặc index `text_pattern_ops`).",
+   "slow_sql": "SELECT tconst, primary_title, start_year\nFROM title_basics\nWHERE substr(primary_title, 1, 8) = 'The Kalo';",
+   "fast_sql": "SELECT tconst, primary_title, start_year\nFROM title_basics\nWHERE primary_title LIKE 'The Kalo%';",
+   "output_rows": 2059,
+   "same_output": true,
+   "slow_s": [
+    0.6882456319999619,
+    0.6896367670000245,
+    0.6873416710000129,
+    0.6898568189999423,
+    0.7309422139999242
+   ],
+   "fast_s": [
+    0.00301441099998101,
+    0.0029516140000396263,
+    0.0030491740000115897,
+    0.003169564000017999,
+    0.003239881000013156
+   ],
+   "slow_median": 0.6896367670000245,
+   "fast_median": 0.0030491740000115897,
+   "speedup": 226.17166714572645,
+   "slow_plan": "Gather  (cost=1000.00..206119.54 rows=49995 width=30) (actual time=3.719..751.128 rows=2059 loops=1)\n  Workers Planned: 2\n  Workers Launched: 2\n  Buffers: shared hit=41977 read=95649\n  ->  Parallel Seq Scan on title_basics  (cost=0.00..200120.04 rows=20831 width=30) (actual time=7.221..721.206 rows=686 loops=3)\n        Filter: (substr(primary_title, 1, 8) = 'The Kalo'::text)\n        Rows Removed by Filter: 3332647\n        Buffers: shared hit=41977 read=95649\nSettings: search_path = 'imdb'\nPlanning Time: 0.056 ms\nJIT:\n  Functions: 12\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 0.952 ms, Inlining 0.000 ms, Optimization 0.646 ms, Emission 19.773 ms, Total 21.370 ms\nExecution Time: 751.675 ms",
+   "fast_plan": "Index Scan using idx_basics_title on title_basics  (cost=0.56..8.58 rows=997 width=30) (actual time=0.029..2.194 rows=2059 loops=1)\n  Index Cond: ((primary_title ~>=~ 'The Kalo'::text) AND (primary_title ~<~ 'The Kalp'::text))\n  Filter: (primary_title ~~ 'The Kalo%'::text)\n  Buffers: shared hit=2073\nSettings: search_path = 'imdb'\nPlanning Time: 2.015 ms\nExecution Time: 2.307 ms",
+   "slow_sum": {
+    "execution_ms": 751.675,
+    "scans": [
+     "Parallel Seq Scan on title_basics"
+    ],
+    "aggregates": [],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 2.307,
+    "scans": [
+     "Index Scan idx_basics_title"
+    ],
+    "aggregates": [],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "W2",
+   "clause": "WHERE",
+   "control": false,
+   "title": "Phép tính trên cột (runtime*60 >= 10800) so với đưa phép tính sang vế hằng số (runtime >= 180)",
+   "why": "Hai điều kiện tương đương về toán học (số nguyên, NULL đều bị loại ở cả hai), nhưng khi cột nằm trong biểu thức thì index trên `runtime_minutes` không còn dùng được. Quy tắc: giữ cột trần ở một vế, chuyển mọi phép tính sang vế hằng số (sargable).",
+   "slow_sql": "SELECT tconst, primary_title, runtime_minutes\nFROM title_basics\nWHERE runtime_minutes * 60 >= 10800;",
+   "fast_sql": "SELECT tconst, primary_title, runtime_minutes\nFROM title_basics\nWHERE runtime_minutes >= 180;",
+   "output_rows": 13852,
+   "same_output": true,
+   "slow_s": [
+    0.8400512179999851,
+    0.8062888399999792,
+    0.8058676539999396,
+    0.8588748800000303,
+    0.8692153690000168
+   ],
+   "fast_s": [
+    0.02187562100004925,
+    0.02406013899997106,
+    0.022804425999993327,
+    0.02193636599997717,
+    0.034304051000049185
+   ],
+   "slow_median": 0.8400512179999851,
+   "fast_median": 0.022804425999993327,
+   "speedup": 36.83720072586922,
+   "slow_plan": "Seq Scan on title_basics  (cost=0.00..287611.70 rows=3333016 width=30) (actual time=4.248..866.191 rows=13852 loops=1)\n  Filter: ((runtime_minutes * 60) >= 10800)\n  Rows Removed by Filter: 9986148\n  Buffers: shared hit=49088 read=88538\nSettings: search_path = 'imdb'\nPlanning Time: 0.069 ms\nJIT:\n  Functions: 4\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 0.750 ms, Inlining 0.000 ms, Optimization 0.308 ms, Emission 3.873 ms, Total 4.932 ms\nExecution Time: 868.236 ms",
+   "fast_plan": "Bitmap Heap Scan on title_basics  (cost=181.99..46282.89 rows=16201 width=30) (actual time=2.885..16.723 rows=13852 loops=1)\n  Recheck Cond: (runtime_minutes >= 180)\n  Heap Blocks: exact=13206\n  Buffers: shared hit=13221\n  ->  Bitmap Index Scan on idx_basics_runtime  (cost=0.00..177.94 rows=16201 width=0) (actual time=1.032..1.033 rows=13852 loops=1)\n        Index Cond: (runtime_minutes >= 180)\n        Buffers: shared hit=15\nSettings: search_path = 'imdb'\nPlanning Time: 0.091 ms\nExecution Time: 17.357 ms",
+   "slow_sum": {
+    "execution_ms": 868.236,
+    "scans": [
+     "Seq Scan on title_basics"
+    ],
+    "aggregates": [],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 17.357,
+    "scans": [
+     "Bitmap Heap Scan on title_basics",
+     "Bitmap Index Scan on idx_basics_runtime"
+    ],
+    "aggregates": [],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "W3",
+   "clause": "WHERE",
+   "control": false,
+   "title": "Ép kiểu cột (start_year::text = '1994') so với so sánh đúng kiểu (start_year = 1994)",
+   "why": "Ép kiểu *cột* sang text (lỗi thường gặp khi lẫn kiểu số/chuỗi) làm mất khả năng dùng index `idx_basics_year`. Đúng ra phải ép kiểu *hằng số*, hoặc tốt nhất là viết hằng số đúng kiểu của cột.",
+   "slow_sql": "SELECT title_type, count(*) AS n\nFROM title_basics\nWHERE start_year::text = '1994'\nGROUP BY title_type;",
+   "fast_sql": "SELECT title_type, count(*) AS n\nFROM title_basics\nWHERE start_year = 1994\nGROUP BY title_type;",
+   "output_rows": 10,
+   "same_output": true,
+   "slow_s": [
+    0.4686242709999533,
+    0.47033888299995397,
+    0.47654640799999015,
+    0.45193218199995044,
+    0.4489669990000493
+   ],
+   "fast_s": [
+    0.02533925199998066,
+    0.02433437899992441,
+    0.024506056000063836,
+    0.03524910099997669,
+    0.02505417400004717
+   ],
+   "slow_median": 0.4686242709999533,
+   "fast_median": 0.02505417400004717,
+   "speedup": 18.704439068678578,
+   "slow_plan": "Finalize GroupAggregate  (cost=1000.46..158580.17 rows=10 width=17) (actual time=466.678..469.135 rows=10 loops=1)\n  Group Key: title_type\n  Buffers: shared hit=15443\n  ->  Gather Merge  (cost=1000.46..158579.97 rows=20 width=17) (actual time=466.411..469.092 rows=17 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=15443\n        ->  Partial GroupAggregate  (cost=0.43..157577.64 rows=10 width=17) (actual time=127.979..302.123 rows=6 loops=3)\n              Group Key: title_type\n              Buffers: shared hit=15443\n              ->  Parallel Index Only Scan using idx_basics_type_year on title_basics  (cost=0.43..157473.39 rows=20831 width=9) (actual time=22.551..297.515 rows=50094 loops=3)\n                    Filter: ((start_year)::text = '1994'::text)\n                    Rows Removed by Filter: 3283239\n                    Heap Fetches: 0\n                    Buffers: shared hit=15443\nSettings: search_path = 'imdb'\nPlanning Time: 0.108 ms\nJIT:\n  Functions: 15\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 1.054 ms, Inlining 0.000 ms, Optimization 0.504 ms, Emission 18.763 ms, Total 20.322 ms\nExecution Time: 469.504 ms",
+   "fast_plan": "GroupAggregate  (cost=0.43..111661.19 rows=10 width=17) (actual time=4.427..32.248 rows=10 loops=1)\n  Group Key: title_type\n  Buffers: shared hit=8637\n  ->  Index Only Scan using idx_basics_type_year on title_basics  (cost=0.43..110961.16 rows=139987 width=9) (actual time=0.317..21.143 rows=150283 loops=1)\n        Index Cond: (start_year = 1994)\n        Heap Fetches: 0\n        Buffers: shared hit=8637\nSettings: search_path = 'imdb'\nPlanning Time: 0.096 ms\nJIT:\n  Functions: 4\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 0.255 ms, Inlining 0.000 ms, Optimization 0.128 ms, Emission 1.894 ms, Total 2.276 ms\nExecution Time: 32.577 ms",
+   "slow_sum": {
+    "execution_ms": 469.504,
+    "scans": [
+     "Index Only Scan idx_basics_type_year"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 32.577,
+    "scans": [
+     "Index Only Scan idx_basics_type_year"
+    ],
+    "aggregates": [
+     "GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "G1",
+   "clause": "GROUP BY",
+   "control": true,
+   "title": "[Đối chứng] GROUP BY cả cụm cột mô tả so với chỉ GROUP BY khóa chính: PostgreSQL tự loại cột thừa",
+   "why": "`tconst` là khóa chính của `title_basics`, nên các cột còn lại của bảng này phụ thuộc hàm vào nó. Ta dự đoán khóa nhóm rộng sẽ chậm hơn, nhưng đo thực tế cho thấy KHÔNG: từ PostgreSQL 9.6 planner tự bỏ các cột thừa khỏi GROUP BY khi đã nhóm theo khóa chính, nên hai câu có cùng kế hoạch. Giữ lại làm đối chứng (giả thuyết sai là một kết quả hợp lệ).",
+   "slow_sql": "SELECT s.tconst, s.primary_title, s.original_title, s.genres, count(*) AS n_episodes\nFROM title_episode e\nJOIN title_basics s ON s.tconst = e.parent_tconst\nGROUP BY s.tconst, s.primary_title, s.original_title, s.genres;",
+   "fast_sql": "SELECT s.tconst, s.primary_title, s.original_title, s.genres, count(*) AS n_episodes\nFROM title_episode e\nJOIN title_basics s ON s.tconst = e.parent_tconst\nGROUP BY s.tconst;",
+   "output_rows": 236452,
+   "same_output": true,
+   "slow_s": [
+    3.096149758000024,
+    3.0307030779999877,
+    3.418788260000042,
+    3.153365084999905,
+    3.0508820140000807
+   ],
+   "fast_s": [
+    3.1634282699999403,
+    3.151822521000099,
+    3.133783345999973,
+    3.151444017000017,
+    3.0073577459999115
+   ],
+   "slow_median": 3.096149758000024,
+   "fast_median": 3.151444017000017,
+   "speedup": 0.9824543102458061,
+   "slow_plan": "GroupAggregate  (cost=102.65..1218400.94 rows=7525636 width=62) (actual time=68.789..4589.931 rows=236452 loops=1)\n  Group Key: s.tconst\n  Buffers: shared hit=959457 read=152989\n  ->  Merge Join  (cost=102.65..1105516.40 rows=7525636 width=54) (actual time=68.333..3984.297 rows=7525359 loops=1)\n        Merge Cond: (e.parent_tconst = s.tconst)\n        Buffers: shared hit=959457 read=152989\n        ->  Index Only Scan using idx_episode_parent on title_episode e  (cost=0.43..141424.97 rows=7525636 width=10) (actual time=0.019..601.792 rows=7525359 loops=1)\n              Heap Fetches: 0\n              Buffers: shared hit=472884 read=7099\n        ->  Index Scan using title_basics_pkey on title_basics s  (cost=0.43..845023.38 rows=9999047 width=54) (actual time=0.038..1539.560 rows=9999995 loops=1)\n              Buffers: shared hit=486573 read=145890\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=6 read=13\nPlanning Time: 0.385 ms\nJIT:\n  Functions: 8\n  Options: Inlining true, Optimization true, Expressions true, Deforming true\n  Timing: Generation 0.524 ms, Inlining 7.757 ms, Optimization 35.999 ms, Emission 24.504 ms, Total 68.784 ms\nExecution Time: 4604.810 ms",
+   "fast_plan": "GroupAggregate  (cost=102.65..1218400.94 rows=7525636 width=62) (actual time=75.602..4666.439 rows=236452 loops=1)\n  Group Key: s.tconst\n  Buffers: shared hit=957401 read=155045\n  ->  Merge Join  (cost=102.65..1105516.40 rows=7525636 width=54) (actual time=75.087..4046.100 rows=7525359 loops=1)\n        Merge Cond: (e.parent_tconst = s.tconst)\n        Buffers: shared hit=957401 read=155045\n        ->  Index Only Scan using idx_episode_parent on title_episode e  (cost=0.43..141424.97 rows=7525636 width=10) (actual time=0.025..613.754 rows=7525359 loops=1)\n              Heap Fetches: 0\n              Buffers: shared hit=472884 read=7099\n        ->  Index Scan using title_basics_pkey on title_basics s  (cost=0.43..845023.38 rows=9999047 width=54) (actual time=0.039..1548.322 rows=9999995 loops=1)\n              Buffers: shared hit=484517 read=147946\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=9 read=7\nPlanning Time: 0.317 ms\nJIT:\n  Functions: 8\n  Options: Inlining true, Optimization true, Expressions true, Deforming true\n  Timing: Generation 0.712 ms, Inlining 10.883 ms, Optimization 40.062 ms, Emission 24.064 ms, Total 75.720 ms\nExecution Time: 4680.973 ms",
+   "slow_sum": {
+    "execution_ms": 4604.81,
+    "scans": [
+     "Index Only Scan idx_episode_parent",
+     "Index Scan title_basics_pkey"
+    ],
+    "aggregates": [
+     "GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 4680.973,
+    "scans": [
+     "Index Only Scan idx_episode_parent",
+     "Index Scan title_basics_pkey"
+    ],
+    "aggregates": [
+     "GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "G2",
+   "clause": "GROUP BY",
+   "control": false,
+   "title": "Thứ tự cột trong GROUP BY: khớp / không khớp với index (title_type, start_year)",
+   "why": "Với index `(title_type, start_year)`, nhóm theo đúng thứ tự cột này cho phép quét index-only đã sắp xếp rồi gom nhóm tuần tự (GroupAggregate) không cần băm hay sắp xếp. Đổi thứ tự cột thì không tận dụng được thứ tự của index.",
+   "slow_sql": "SELECT title_type, start_year, count(*) AS n\nFROM title_basics\nGROUP BY start_year, title_type;",
+   "fast_sql": "SELECT title_type, start_year, count(*) AS n\nFROM title_basics\nGROUP BY title_type, start_year;",
+   "output_rows": 1164,
+   "same_output": true,
+   "slow_s": [
+    0.6157345479999776,
+    0.6201458169999796,
+    0.5935772909999741,
+    0.5869774660000076,
+    0.5841848070000424
+   ],
+   "fast_s": [
+    0.38785339000003205,
+    0.4028154140000879,
+    0.3831303949999665,
+    0.43358008300003803,
+    0.3837101500000699
+   ],
+   "slow_median": 0.5935772909999741,
+   "fast_median": 0.38785339000003205,
+   "speedup": 1.530416663368406,
+   "slow_plan": "Finalize GroupAggregate  (cost=158540.66..158827.43 rows=1110 width=21) (actual time=1066.810..1072.797 rows=1164 loops=1)\n  Group Key: start_year, title_type\n  Buffers: shared hit=15708\n  ->  Gather Merge  (cost=158540.66..158799.68 rows=2220 width=21) (actual time=1066.779..1072.284 rows=1802 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=15708\n        ->  Sort  (cost=157540.64..157543.41 rows=1110 width=21) (actual time=1044.813..1044.855 rows=601 loops=3)\n              Sort Key: start_year, title_type\n              Sort Method: quicksort  Memory: 48kB\n              Buffers: shared hit=15708\n              Worker 0:  Sort Method: quicksort  Memory: 53kB\n              Worker 1:  Sort Method: quicksort  Memory: 58kB\n              ->  Partial HashAggregate  (cost=157473.39..157484.49 rows=1110 width=21) (actual time=1044.401..1044.522 rows=601 loops=3)\n                    Group Key: start_year, title_type\n                    Batches: 1  Memory Usage: 129kB\n                    Buffers: shared hit=15678\n                    Worker 0:  Batches: 1  Memory Usage: 129kB\n                    Worker 1:  Batches: 1  Memory Usage: 129kB\n                    ->  Parallel Index Only Scan using idx_basics_type_year on title_basics  (cost=0.43..126226.37 rows=4166270 width=13) (actual time=0.020..392.292 rows=3333333 loops=3)\n                          Heap Fetches: 0\n                          Buffers: shared hit=15678\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=3\nPlanning Time: 0.124 ms\nJIT:\n  Functions: 15\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 0.987 ms, Inlining 0.000 ms, Optimization 0.586 ms, Emission 19.069 ms, Total 20.642 ms\nExecution Time: 1073.420 ms",
+   "fast_plan": "Finalize GroupAggregate  (cost=1000.46..158768.51 rows=1110 width=21) (actual time=671.652..734.511 rows=1164 loops=1)\n  Group Key: title_type, start_year\n  Buffers: shared hit=15672\n  ->  Gather Merge  (cost=1000.46..158740.76 rows=2220 width=21) (actual time=671.600..734.144 rows=1741 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=15672\n        ->  Partial GroupAggregate  (cost=0.43..157484.49 rows=1110 width=21) (actual time=4.016..468.355 rows=580 loops=3)\n              Group Key: title_type, start_year\n              Buffers: shared hit=15672\n              ->  Parallel Index Only Scan using idx_basics_type_year on title_basics  (cost=0.43..126226.37 rows=4166270 width=13) (actual time=0.019..233.529 rows=3333333 loops=3)\n                    Heap Fetches: 0\n                    Buffers: shared hit=15672\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=3\nPlanning Time: 0.143 ms\nJIT:\n  Functions: 12\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 0.970 ms, Inlining 0.000 ms, Optimization 0.519 ms, Emission 11.409 ms, Total 12.898 ms\nExecution Time: 735.203 ms",
+   "slow_sum": {
+    "execution_ms": 1073.42,
+    "scans": [
+     "Index Only Scan idx_basics_type_year"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial HashAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 735.203,
+    "scans": [
+     "Index Only Scan idx_basics_type_year"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "G3",
+   "clause": "GROUP BY",
+   "control": false,
+   "title": "Thứ tự cột GROUP BY khớp index (parent_tconst, season_number): gom tuần tự so với băm ~1 triệu nhóm",
+   "why": "Cả hai nhóm cùng một tập cột nên output như nhau. Khi thứ tự khớp index `(parent_tconst, season_number)`, dữ liệu đi ra đã được sắp xếp và PostgreSQL chỉ việc gom tuần tự (GroupAggregate), gần như không tốn bộ nhớ. Thứ tự ngược lại không khớp index nên phải băm ~1 triệu nhóm; vượt `work_mem` (4 MB) thì bảng băm bị chia lô và tràn ra đĩa. (Truy vấn được bọc `count(*)` ngoài cùng, giống nhau ở cả hai câu, để không tính thời gian truyền ~1 triệu dòng kết quả; output đầy đủ vẫn được so sánh riêng.)",
+   "slow_sql": "SELECT count(*) AS n_groups, sum(n) AS n_rows, max(n) AS max_n\nFROM (SELECT parent_tconst, season_number, count(*) AS n\nFROM title_episode\nGROUP BY season_number, parent_tconst) q;",
+   "fast_sql": "SELECT count(*) AS n_groups, sum(n) AS n_rows, max(n) AS max_n\nFROM (SELECT parent_tconst, season_number, count(*) AS n\nFROM title_episode\nGROUP BY parent_tconst, season_number) q;",
+   "output_rows": 1706895,
+   "same_output": true,
+   "slow_s": [
+    5.331458038000051,
+    4.997722421000049,
+    5.14217754699996,
+    4.870044052000026,
+    4.829204740000023
+   ],
+   "fast_s": [
+    1.1605029739999964,
+    1.0766844040000478,
+    1.1143728010000586,
+    1.0601403529999516,
+    1.0359751669998332
+   ],
+   "slow_median": 4.997722421000049,
+   "fast_median": 1.0766844040000478,
+   "speedup": 4.641770979901578,
+   "slow_plan": "Aggregate  (cost=630768.43..630768.44 rows=1 width=48) (actual time=5661.774..5674.678 rows=1 loops=1)\n  Buffers: shared hit=606 read=54484, temp read=56447 written=84736\n  ->  Finalize GroupAggregate  (cost=423173.93..617598.56 rows=752564 width=22) (actual time=4338.805..5580.657 rows=1706895 loops=1)\n        Group Key: title_episode.season_number, title_episode.parent_tconst\n        Buffers: shared hit=606 read=54484, temp read=56447 written=84736\n        ->  Gather Merge  (cost=423173.93..598784.46 rows=1505128 width=22) (actual time=4338.754..5131.591 rows=3307435 loops=1)\n              Workers Planned: 2\n              Workers Launched: 2\n              Buffers: shared hit=606 read=54484, temp read=56447 written=84736\n              ->  Sort  (cost=422173.90..424055.31 rows=752564 width=22) (actual time=4249.558..4409.042 rows=1102478 loops=3)\n                    Sort Key: title_episode.season_number, title_episode.parent_tconst\n                    Sort Method: external merge  Disk: 37344kB\n                    Buffers: shared hit=606 read=54484, temp read=56447 written=84736\n                    Worker 0:  Sort Method: external merge  Disk: 36688kB\n                    Worker 1:  Sort Method: external merge  Disk: 36168kB\n                    ->  Partial HashAggregate  (cost=295135.65..333283.18 rows=752564 width=22) (actual time=1583.170..2489.512 rows=1102478 loops=3)\n                          Group Key: title_episode.season_number, title_episode.parent_tconst\n                          Planned Partitions: 16  Batches: 17  Memory Usage: 8337kB  Disk Usage: 80800kB\n                          Buffers: shared hit=576 read=54484, temp read=28915 written=57146\n                          Worker 0:  Batches: 17  Memory Usage: 8337kB  Disk Usage: 80600kB\n                          Worker 1:  Batches: 17  Memory Usage: 8337kB  Disk Usage: 80464kB\n                          ->  Parallel Seq Scan on title_episode  (cost=0.00..86416.82 rows=3135682 width=14) (actual time=0.040..284.797 rows=2508453 loops=3)\n                                Buffers: shared hit=576 read=54484\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=3\nPlanning Time: 0.125 ms\nJIT:\n  Functions: 26\n  Options: Inlining true, Optimization true, Expressions true, Deforming true\n  Timing: Generation 2.144 ms, Inlining 257.972 ms, Optimization 146.152 ms, Emission 141.934 ms, Total 548.202 ms\nExecution Time: 5683.646 ms",
+   "fast_plan": "Aggregate  (cost=242138.76..242138.77 rows=1 width=48) (actual time=1693.815..1693.817 rows=1 loops=1)\n  Buffers: shared hit=2074285\n  ->  GroupAggregate  (cost=0.43..228968.88 rows=752564 width=22) (actual time=3.250..1582.354 rows=1706895 loops=1)\n        Group Key: title_episode.parent_tconst, title_episode.season_number\n        Buffers: shared hit=2074285\n        ->  Index Only Scan using idx_episode_parent_season on title_episode  (cost=0.43..165000.97 rows=7525636 width=14) (actual time=0.016..748.817 rows=7525359 loops=1)\n              Heap Fetches: 0\n              Buffers: shared hit=2074285\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=3\nPlanning Time: 0.135 ms\nJIT:\n  Functions: 5\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 0.387 ms, Inlining 0.000 ms, Optimization 0.143 ms, Emission 3.003 ms, Total 3.533 ms\nExecution Time: 1694.279 ms",
+   "slow_sum": {
+    "execution_ms": 5683.646,
+    "scans": [
+     "Parallel Seq Scan on title_episode"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial HashAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": true
+   },
+   "fast_sum": {
+    "execution_ms": 1694.279,
+    "scans": [
+     "Index Only Scan idx_episode_parent_season"
+    ],
+    "aggregates": [
+     "GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "H1",
+   "clause": "HAVING",
+   "control": false,
+   "title": "Điều kiện trên giá trị gốc đặt ở HAVING max(...) so với chuyển xuống WHERE",
+   "why": "`HAVING max(season_number) >= 10` chỉ lọc SAU khi đã gom nhóm toàn bộ 7,5 triệu dòng. Vì chỉ chọn `parent_tconst`, 'có ít nhất một tập thuộc mùa ≥ 10' tương đương với việc lọc từng dòng ngay từ đầu bằng WHERE: lọc sớm thì lượng dữ liệu đi vào GROUP BY nhỏ hơn rất nhiều (và dùng được index).",
+   "slow_sql": "SELECT parent_tconst\nFROM title_episode\nGROUP BY parent_tconst\nHAVING max(season_number) >= 10;",
+   "fast_sql": "SELECT parent_tconst\nFROM title_episode\nWHERE season_number >= 10\nGROUP BY parent_tconst;",
+   "output_rows": 65491,
+   "same_output": true,
+   "slow_s": [
+    0.6712452089998351,
+    0.6095399750001889,
+    0.6238961260000906,
+    0.658693041000106,
+    0.6318138839999392
+   ],
+   "fast_s": [
+    0.10695533600005547,
+    0.09611413499987975,
+    0.10161830099991676,
+    0.09305410299998584,
+    0.09709529800011296
+   ],
+   "slow_median": 0.6318138839999392,
+   "fast_median": 0.09709529800011296,
+   "speedup": 6.507152220689452,
+   "slow_plan": "Finalize GroupAggregate  (cost=1000.46..185746.10 rows=60713 width=10) (actual time=39.627..977.875 rows=65491 loops=1)\n  Group Key: parent_tconst\n  Filter: (max(season_number) >= 10)\n  Rows Removed by Filter: 170961\n  Buffers: shared hit=2073956\n  ->  Gather Merge  (cost=1000.46..181647.97 rows=364278 width=14) (actual time=39.550..937.050 rows=246575 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=2073956\n        ->  Partial GroupAggregate  (cost=0.43..138601.23 rows=182139 width=14) (actual time=3.399..607.595 rows=82192 loops=3)\n              Group Key: parent_tconst\n              Buffers: shared hit=2073956\n              ->  Parallel Index Only Scan using idx_episode_parent_season on title_episode  (cost=0.43..121101.43 rows=3135682 width=14) (actual time=0.027..393.734 rows=2508453 loops=3)\n                    Heap Fetches: 0\n                    Buffers: shared hit=2073956\nSettings: search_path = 'imdb'\nPlanning Time: 0.098 ms\nJIT:\n  Functions: 13\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 0.961 ms, Inlining 0.000 ms, Optimization 0.541 ms, Emission 9.022 ms, Total 10.524 ms\nExecution Time: 981.329 ms",
+   "fast_plan": "HashAggregate  (cost=59832.15..60504.46 rows=67231 width=10) (actual time=87.577..95.583 rows=65491 loops=1)\n  Group Key: parent_tconst\n  Batches: 1  Memory Usage: 5649kB\n  Buffers: shared hit=42189\n  ->  Bitmap Heap Scan on title_episode  (cost=931.05..59623.56 rows=83435 width=10) (actual time=12.148..60.457 rows=79591 loops=1)\n        Recheck Cond: (season_number >= 10)\n        Heap Blocks: exact=42119\n        Buffers: shared hit=42189\n        ->  Bitmap Index Scan on idx_episode_season  (cost=0.00..910.19 rows=83435 width=0) (actual time=5.372..5.373 rows=79591 loops=1)\n              Index Cond: (season_number >= 10)\n              Buffers: shared hit=70\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=4\nPlanning Time: 0.116 ms\nExecution Time: 98.521 ms",
+   "slow_sum": {
+    "execution_ms": 981.329,
+    "scans": [
+     "Index Only Scan idx_episode_parent_season"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 98.521,
+    "scans": [
+     "Bitmap Heap Scan on title_episode",
+     "Bitmap Index Scan on idx_episode_season"
+    ],
+    "aggregates": [
+     "HashAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "H2",
+   "clause": "HAVING",
+   "control": false,
+   "title": "HAVING max(...) sau JOIN so với lọc bằng WHERE trước JOIN",
+   "why": "Cùng nguyên lý như H1 nhưng có JOIN: HAVING buộc nối và gom hơn 1,6 triệu dòng rồi mới bỏ gần hết; WHERE cho phép đi theo `idx_ratings_votes`, chỉ lấy vài trăm dòng rồi nối bằng khóa chính.",
+   "slow_sql": "SELECT b.start_year\nFROM title_ratings r\nJOIN title_basics b ON b.tconst = r.tconst\nGROUP BY b.start_year\nHAVING max(r.num_votes) >= 500000;",
+   "fast_sql": "SELECT b.start_year\nFROM title_ratings r\nJOIN title_basics b ON b.tconst = r.tconst\nWHERE r.num_votes >= 500000\nGROUP BY b.start_year;",
+   "output_rows": 66,
+   "same_output": true,
+   "slow_s": [
+    2.0831052839998847,
+    2.007158750000144,
+    2.048728643000004,
+    2.0062689720000435,
+    1.8454728149999937
+   ],
+   "fast_s": [
+    0.01982893400008834,
+    0.01643138600002203,
+    0.017405957000164562,
+    0.020168963000060103,
+    0.018218773999933546
+   ],
+   "slow_median": 2.007158750000144,
+   "fast_median": 0.018218773999933546,
+   "speedup": 110.16980341308725,
+   "slow_plan": "Finalize GroupAggregate  (cost=268871.63..268900.03 rows=37 width=4) (actual time=2382.781..2421.843 rows=66 loops=1)\n  Group Key: b.start_year\n  Filter: (max(r.num_votes) >= 500000)\n  Rows Removed by Filter: 56\n  Buffers: shared hit=59764 read=88653, temp read=48233 written=48376\n  ->  Gather Merge  (cost=268871.63..268897.53 rows=222 width=8) (actual time=2382.752..2421.795 rows=360 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=59764 read=88653, temp read=48233 written=48376\n        ->  Sort  (cost=267871.60..267871.88 rows=111 width=8) (actual time=2361.055..2361.069 rows=120 loops=3)\n              Sort Key: b.start_year\n              Sort Method: quicksort  Memory: 28kB\n              Buffers: shared hit=59764 read=88653, temp read=48233 written=48376\n              Worker 0:  Sort Method: quicksort  Memory: 28kB\n              Worker 1:  Sort Method: quicksort  Memory: 28kB\n              ->  Partial HashAggregate  (cost=267866.72..267867.83 rows=111 width=8) (actual time=2360.995..2361.015 rows=120 loops=3)\n                    Group Key: b.start_year\n                    Batches: 1  Memory Usage: 40kB\n                    Buffers: shared hit=59750 read=88653, temp read=48233 written=48376\n                    Worker 0:  Batches: 1  Memory Usage: 40kB\n                    Worker 1:  Batches: 1  Memory Usage: 40kB\n                    ->  Parallel Hash Join  (cost=30003.83..264350.98 rows=703148 width=8) (actual time=1617.611..2268.228 rows=562518 loops=3)\n                          Hash Cond: (b.tconst = r.tconst)\n                          Buffers: shared hit=59750 read=88653, temp read=48233 written=48376\n                          ->  Parallel Seq Scan on title_basics b  (cost=0.00..179288.70 rows=4166270 width=14) (actual time=0.029..564.011 rows=3333333 loops=3)\n                                Buffers: shared hit=48973 read=88653\n                          ->  Parallel Hash  (cost=17780.48..17780.48 rows=703148 width=14) (actual time=229.633..229.634 rows=562518 loops=3)\n                                Buckets: 262144  Batches: 16  Memory Usage: 7040kB\n                                Buffers: shared hit=10749, temp written=6712\n                                ->  Parallel Seq Scan on title_ratings r  (cost=0.00..17780.48 rows=703148 width=14) (actual time=13.184..80.516 rows=562518 loops=3)\n                                      Buffers: shared hit=10749\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=16\nPlanning Time: 0.188 ms\nJIT:\n  Functions: 46\n  Options: Inlining false, Optimization false, Expressions true, Deforming true\n  Timing: Generation 2.262 ms, Inlining 0.000 ms, Optimization 1.099 ms, Emission 38.636 ms, Total 41.996 ms\nExecution Time: 2422.915 ms",
+   "fast_plan": "Group  (cost=13057.63..13075.02 rows=111 width=4) (actual time=13.785..15.794 rows=66 loops=1)\n  Group Key: b.start_year\n  Buffers: shared hit=924\n  ->  Gather Merge  (cost=13057.63..13074.75 rows=111 width=4) (actual time=13.783..15.773 rows=66 loops=1)\n        Workers Planned: 1\n        Workers Launched: 1\n        Buffers: shared hit=924\n        ->  Group  (cost=12057.62..12062.25 rows=111 width=4) (actual time=0.781..0.795 rows=33 loops=2)\n              Group Key: b.start_year\n              Buffers: shared hit=924\n              ->  Sort  (cost=12057.62..12059.93 rows=926 width=4) (actual time=0.779..0.785 rows=92 loops=2)\n                    Sort Key: b.start_year\n                    Sort Method: quicksort  Memory: 25kB\n                    Buffers: shared hit=924\n                    Worker 0:  Sort Method: quicksort  Memory: 25kB\n                    ->  Nested Loop  (cost=21.07..12011.99 rows=926 width=4) (actual time=0.083..0.760 rows=92 loops=2)\n                          Buffers: shared hit=917\n                          ->  Parallel Bitmap Heap Scan on title_ratings r  (cost=20.63..4276.69 rows=926 width=10) (actual time=0.077..0.206 rows=92 loops=2)\n                                Recheck Cond: (num_votes >= 500000)\n                                Heap Blocks: exact=182\n                                Buffers: shared hit=185\n                                ->  Bitmap Index Scan on idx_ratings_votes  (cost=0.00..20.24 rows=1575 width=0) (actual time=0.114..0.114 rows=183 loops=1)\n                                      Index Cond: (num_votes >= 500000)\n                                      Buffers: shared hit=3\n                          ->  Index Scan using title_basics_pkey on title_basics b  (cost=0.43..8.35 rows=1 width=14) (actual time=0.006..0.006 rows=1 loops=183)\n                                Index Cond: (tconst = r.tconst)\n                                Buffers: shared hit=732\nSettings: search_path = 'imdb'\nPlanning:\n  Buffers: shared hit=20\nPlanning Time: 0.249 ms\nExecution Time: 15.829 ms",
+   "slow_sum": {
+    "execution_ms": 2422.915,
+    "scans": [
+     "Parallel Seq Scan on title_basics",
+     "Parallel Seq Scan on title_ratings"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial HashAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 15.829,
+    "scans": [
+     "Bitmap Heap Scan on title_ratings",
+     "Bitmap Index Scan on idx_ratings_votes",
+     "Index Scan title_basics_pkey"
+    ],
+    "aggregates": [],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  },
+  {
+   "id": "H3",
+   "clause": "HAVING",
+   "control": true,
+   "title": "[Đối chứng] HAVING trên cột nhóm so với WHERE: PostgreSQL tự tối ưu nên KHÔNG khác nhau",
+   "why": "Điều kiện trong HAVING không chứa hàm tổng hợp được PostgreSQL tự chuyển xuống WHERE khi lập kế hoạch, nên hai câu cho cùng kế hoạch và cùng thời gian. Cặp này để nhấn mạnh: chỉ điều kiện CÓ hàm tổng hợp (max/min/count…) mới cần tự tay viết lại. Một số hệ khác (vd. MySQL cũ) không tự làm việc này.",
+   "slow_sql": "SELECT title_type, count(*) AS n\nFROM title_basics\nGROUP BY title_type\nHAVING title_type = 'movie';",
+   "fast_sql": "SELECT title_type, count(*) AS n\nFROM title_basics\nWHERE title_type = 'movie'\nGROUP BY title_type;",
+   "output_rows": 1,
+   "same_output": true,
+   "slow_s": [
+    0.030771442000059324,
+    0.03298888600011196,
+    0.03338305500005845,
+    0.033167893000154436,
+    0.030709280000110084
+   ],
+   "fast_s": [
+    0.0309111839999332,
+    0.03393314200002351,
+    0.036408650000112175,
+    0.03306245399994623,
+    0.0343636489999426
+   ],
+   "slow_median": 0.03298888600011196,
+   "fast_median": 0.03393314200002351,
+   "speedup": 0.9721730454577152,
+   "slow_plan": "Finalize GroupAggregate  (cost=1000.43..12361.53 rows=1 width=17) (actual time=52.446..54.223 rows=1 loops=1)\n  Buffers: shared hit=1370\n  ->  Gather  (cost=1000.43..12361.52 rows=2 width=17) (actual time=50.342..54.216 rows=3 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=1370\n        ->  Partial GroupAggregate  (cost=0.43..11361.32 rows=1 width=17) (actual time=36.703..36.704 rows=1 loops=3)\n              Buffers: shared hit=1370\n              ->  Parallel Index Only Scan using idx_basics_type_year on title_basics  (cost=0.43..10629.43 rows=292750 width=9) (actual time=0.015..18.477 rows=232803 loops=3)\n                    Index Cond: (title_type = 'movie'::text)\n                    Heap Fetches: 0\n                    Buffers: shared hit=1370\nSettings: search_path = 'imdb'\nPlanning Time: 0.064 ms\nExecution Time: 54.243 ms",
+   "fast_plan": "Finalize GroupAggregate  (cost=1000.43..12361.53 rows=1 width=17) (actual time=54.084..56.134 rows=1 loops=1)\n  Buffers: shared hit=1368\n  ->  Gather  (cost=1000.43..12361.52 rows=2 width=17) (actual time=51.772..56.125 rows=3 loops=1)\n        Workers Planned: 2\n        Workers Launched: 2\n        Buffers: shared hit=1368\n        ->  Partial GroupAggregate  (cost=0.43..11361.32 rows=1 width=17) (actual time=37.287..37.288 rows=1 loops=3)\n              Buffers: shared hit=1368\n              ->  Parallel Index Only Scan using idx_basics_type_year on title_basics  (cost=0.43..10629.43 rows=292750 width=9) (actual time=0.014..21.784 rows=232803 loops=3)\n                    Index Cond: (title_type = 'movie'::text)\n                    Heap Fetches: 0\n                    Buffers: shared hit=1368\nSettings: search_path = 'imdb'\nPlanning Time: 0.073 ms\nExecution Time: 56.156 ms",
+   "slow_sum": {
+    "execution_ms": 54.243,
+    "scans": [
+     "Index Only Scan idx_basics_type_year"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   },
+   "fast_sum": {
+    "execution_ms": 56.156,
+    "scans": [
+     "Index Only Scan idx_basics_type_year"
+    ],
+    "aggregates": [
+     "Finalize GroupAggregate",
+     "Partial GroupAggregate"
+    ],
+    "shared_read": 0,
+    "disk_spill": false
+   }
+  }
+ ]
+}

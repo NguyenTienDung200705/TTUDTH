@@ -1,0 +1,7 @@
+data/*.csv
+.venv/
+__pycache__/
+*.pyc
+.env
+data/imdb/*.gz
+data/imdb/*.tsv

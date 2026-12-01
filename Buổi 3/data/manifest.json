@@ -1,0 +1,13 @@
+{
+  "scale": 1.0,
+  "seed": 20261119,
+  "rows": {
+    "customers": 1200000,
+    "products": 1100000,
+    "orders": 2000000,
+    "order_items": 5000000,
+    "reviews": 1500000,
+    "events": 12000000
+  },
+  "total_rows": 22800000
+}

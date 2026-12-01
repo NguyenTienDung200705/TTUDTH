@@ -1,0 +1,35 @@
+{
+  "method": "method2_copy",
+  "schema": "imdb",
+  "defer_constraints": true,
+  "limit": 0,
+  "started": "2026-11-30T08:35:18",
+  "host": "Linux 6.18.44-fc-v880, Python 3.13.18",
+  "postgres": "16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)",
+  "tables": {
+    "title_basics": {
+      "rows": 10000000,
+      "seconds": 10.36,
+      "rows_per_s": 965607
+    },
+    "title_ratings": {
+      "rows": 1687555,
+      "seconds": 0.74,
+      "rows_per_s": 2278515
+    },
+    "title_episode": {
+      "rows": 7525359,
+      "seconds": 3.6,
+      "rows_per_s": 2089200
+    }
+  },
+  "timing": {
+    "create_tables_s": 0.006,
+    "load_only_s": 14.7,
+    "constraints_after_load_s": 30.7,
+    "total_s": 45.41
+  },
+  "db_size": "2169 MB",
+  "db_size_bytes": 2274033664,
+  "total_rows": 19212914
+}
