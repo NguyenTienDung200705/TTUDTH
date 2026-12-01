@@ -1,36 +1,71 @@
 #!/usr/bin/env python3
-"""Đo CPU của tiến trình Python (phía client) khi nạp 1.000.000 dòng bảng events bằng từng cách.
+"""Đo CPU của tiến trình Python (phía client) khi nạp N dòng của một bảng vào SQLite bằng từng cách.
 
-Mục đích: kiểm chứng xem nút thắt cổ chai nằm ở Python (Cách 1) hay ở server (Cách 2).
-CPU của server PostgreSQL KHÔNG nằm trong số này.
-Dùng:  python src/measure_cpu.py
+Dùng:
+  python src/measure_cpu.py
+  python src/measure_cpu.py --table title_basics --limit 500000
 """
+import argparse
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from common import RESULTS_DIR, connect
+from common import DATASET, RESULTS_DIR, db_path_for
 
 HERE = Path(__file__).resolve().parent
-ROWS = 1_000_000
 
-for script in ["load_method1_insert.py", "load_method2_copy.py"]:
-    schema = "cpu_" + script.split("_")[1][:7]
+
+def run_with_cpu(script_name: str, schema: str, table: str, rows: int) -> tuple[float, float]:
     t0 = time.perf_counter()
-    p = subprocess.Popen([sys.executable, str(HERE / script), "--schema", schema, "--tables", "events",
-                          "--limit", str(ROWS)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    _, status, ru = os.wait4(p.pid, 0)          # rusage RIÊNG của tiến trình con này
+    cmd = [sys.executable, str(HERE / script_name), "--schema", schema, "--tables", table, "--limit", str(rows)]
+    if hasattr(os, "wait4"):
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        _, status, ru = os.wait4(p.pid, 0)
+        wall = time.perf_counter() - t0
+        err = p.stderr.read().decode(errors="replace")
+        if status != 0:
+            raise SystemExit(f"{script_name} lỗi:\n{err[-600:]}")
+        return wall, ru.ru_utime + ru.ru_stime
+
+    wrapper = (
+        "import runpy, sys, time; "
+        "sys.argv = sys.argv[1:]; "
+        "runpy.run_path(sys.argv[0], run_name='__main__'); "
+        "print(f'__CPU__={time.process_time():.6f}', file=sys.stderr)"
+    )
+    proc = subprocess.run([sys.executable, "-c", wrapper, *cmd[1:]],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     wall = time.perf_counter() - t0
-    err = p.stderr.read().decode()
-    if status != 0:
-        raise SystemExit(f"{script} lỗi:\n{err[-600:]}")
-    cpu = ru.ru_utime + ru.ru_stime
-    print(f"{script:<24} wall={wall:5.1f}s  python_cpu={cpu:5.1f}s (user {ru.ru_utime:.1f} + sys {ru.ru_stime:.1f})  "
-          f"=> Python bận {100 * cpu / wall:3.0f}% thời gian")
-    c = connect("public")
-    c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-    c.close()
-    for f in RESULTS_DIR.glob(f"*limit{ROWS}*.json"):   # không giữ file kết quả của lần đo phụ này
-        f.unlink()
+    if proc.returncode != 0:
+        raise SystemExit(f"{script_name} lỗi:\n{proc.stderr[-600:]}")
+    cpu = 0.0
+    for line in proc.stderr.splitlines():
+        if line.startswith("__CPU__="):
+            cpu = float(line.split("=", 1)[1])
+    return wall, cpu
+
+
+def main() -> None:
+    default_table = "title_basics" if DATASET == "imdb" else "events"
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--table", default=default_table, help=f"bảng để đo (mặc định: {default_table})")
+    ap.add_argument("--limit", type=int, default=500_000, help="số dòng cần nạp (mặc định: 500,000)")
+    args = ap.parse_args()
+
+    for script in ["load_method1_insert.py", "load_method2_copy.py"]:
+        schema = "cpu_" + script.split("_")[1][:7]
+        wall, cpu = run_with_cpu(script, schema, args.table, args.limit)
+        print(f"{script:<24} wall={wall:5.1f}s  python_cpu={cpu:5.1f}s  => Python bận {100 * cpu / wall:3.0f}% thời gian")
+        db = db_path_for(schema)
+        for ext in ("", "-wal", "-shm"):
+            p = Path(str(db) + ext)
+            if p.exists():
+                p.unlink()
+        for f in RESULTS_DIR.glob(f"*limit{args.limit}*.json"):
+            f.unlink()
+
+
+if __name__ == "__main__":
+    main()

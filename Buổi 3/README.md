@@ -1,54 +1,56 @@
-# Nạp 22,8 triệu dòng vào PostgreSQL bằng Python – so sánh INSERT và COPY
+# Nạp dữ liệu lớn IMDb thật vào SQLite bằng Python & Tối ưu truy vấn SQL
 
-Bài tập: tìm dữ liệu lớn (nhiều file, mỗi file > 1 triệu dòng, thêm một dataset > 10 triệu dòng), viết script Python nạp vào
-CSDL nhiều bảng bằng 2 cách, so sánh ưu nhược điểm, và ôn tập CRUD/DML/DDL.
+Bài tập: dùng bộ dữ liệu công khai **IMDb Non-Commercial Datasets** thật (`https://datasets.imdbws.com/` — nhiều file, mỗi file > 1 triệu dòng, có file > 10 triệu dòng), viết script Python nạp vào CSDL **SQLite** nhiều bảng bằng 2 cách (`INSERT` theo lô bằng `executemany` và bulk load bằng `sqlite3 .import`), so sánh ưu nhược điểm, và chứng minh tối ưu hiệu năng truy vấn qua mệnh đề `WHERE` / `GROUP BY` / `HAVING`.
 
 | Nội dung | Ở đâu |
 |---|---|
-| **Report (hướng dẫn + kết quả so sánh)** | [`docs/REPORT.md`](docs/REPORT.md) |
-| Dataset đã dùng và các dataset thật nên dùng | [`docs/DATASETS.md`](docs/DATASETS.md) |
-| Ôn tập CRUD / DML / DDL + 12 bài tập | [`docs/ON_TAP_SQL.md`](docs/ON_TAP_SQL.md), [`sql/03_*.sql`](sql/03_crud_ddl_dml_review.sql), [`sql/04_*.sql`](sql/04_exercises.sql) |
-| Số đo thô và log | [`results/`](results/) |
-| **Tối ưu query WHERE / GROUP BY / HAVING (schema IMDb)** | [`docs/QUERY_OPTIMIZATION.md`](docs/QUERY_OPTIMIZATION.md), [`sql/imdb/04_query_pairs.sql`](sql/imdb/04_query_pairs.sql), [`results/imdb/`](results/imdb/) |
+| **Dataset IMDb thật đã dùng** | [`docs/DATASETS.md`](docs/DATASETS.md), [`src/download_imdb.py`](src/download_imdb.py) |
+| **Tối ưu query WHERE / GROUP BY / HAVING** | [`docs/QUERY_OPTIMIZATION.md`](docs/QUERY_OPTIMIZATION.md), [`sql/imdb/04_query_pairs.sql`](sql/imdb/04_query_pairs.sql), [`src/query_pairs.py`](src/query_pairs.py) |
+| **Báo cáo nạp dữ liệu** | [`docs/REPORT.md`](docs/REPORT.md) |
+| **Ôn tập CRUD / DML / DDL + 12 bài tập** | [`docs/ON_TAP_SQL.md`](docs/ON_TAP_SQL.md) |
 
-> Dữ liệu là **tổng hợp** do `src/generate_data.py` sinh ra (không tải được dữ liệu công khai thật trong môi trường làm bài).
-> Xem `docs/DATASETS.md` để biết cách thay bằng dữ liệu thật.
+## Dữ liệu IMDb thật trong `data/imdb/`
 
-## Chạy nhanh
+Bộ 3 file cốt lõi đã có sẵn trong `data/imdb/` (mặc định `DATASET=imdb`, CSDL SQLite lưu tại `data/db/<schema>.db`):
 
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-export DATABASE_URL="postgresql://postgres:matkhau@localhost:5432/bigdata"   # CSDL "bigdata" phải tồn tại
+| File | Bảng SQLite | Số dòng | Kích thước `.tsv.gz` |
+|---|---|---:|---:|
+| `title.basics.tsv.gz` | `title_basics` | **13.018.502** (> 10M) | 220,6 MiB |
+| `title.ratings.tsv.gz` | `title_ratings` | **1.738.171** (> 1M) | 8,4 MiB |
+| `title.akas.tsv.gz` | `title_akas` | **> 45.000.000** (> 10M) | 501,5 MiB |
 
-python src/generate_data.py --scale 0.05      # bản nhỏ (~1,1 triệu dòng); bỏ --scale để sinh đủ 22,8 triệu dòng
-python src/load_method1_insert.py --schema m1 # Cách 1: INSERT theo lô
-python src/load_method2_copy.py   --schema m2 # Cách 2: COPY
-python src/verify.py m1 m2                    # kiểm tra hai cách cho kết quả giống hệt nhau
+Không cần cài đặt database server: Python đã tích hợp sẵn `sqlite3`, và Cách 2 dùng `sqlite3` CLI có sẵn trên máy.
+
+## Hướng dẫn chạy nhanh
+
+### 1. Chạy thí nghiệm tối ưu query (`WHERE` / `GROUP BY` / `HAVING`)
+
+```powershell
+# Nạp 3 bảng IMDb thật vào data/db/imdb.db (Cách 2: bulk import + tạo khóa sau)
+python src/load_method2_copy.py --schema imdb --defer-constraints
+
+# Tạo index + ANALYZE + kiểm chứng output giống hệt + đo thời gian + EXPLAIN QUERY PLAN
+python src/query_bench.py --runs 3
 ```
 
-Kết quả chính (22,8 triệu dòng, 6 bảng có PK/FK/index, PostgreSQL 16, máy 2 vCPU):
+Hoặc chạy nhanh trên 2 bảng `title_basics` + `title_ratings` (~14,7 triệu dòng):
 
-| Cấu hình | Tổng thời gian |
-|---|---:|
-| INSERT theo lô, khóa/index tạo trước | 372,9 s |
-| COPY, khóa/index tạo trước | 198,0 s |
-| COPY, khóa/index tạo sau khi nạp | **45,3 s** |
+```powershell
+python src/load_method2_copy.py --schema imdb --defer-constraints --tables title_basics title_ratings
+python src/query_bench.py --runs 3 --only W1 W2 W3 G2 H2 H3
+```
 
-Chi tiết, phân tích và các hạn chế của phép đo: xem [`docs/REPORT.md`](docs/REPORT.md).
+Kết quả được ghi ra [`results/imdb/query_bench.md`](results/imdb/query_bench.md) và [`results/imdb/query_bench.json`](results/imdb/query_bench.json).
 
-## Bài tập tối ưu query với IMDb
+### 2. So sánh 2 cách nạp dữ liệu (`INSERT` theo lô vs `sqlite3 .import`)
 
-9 cặp query cùng output nhưng khác hiệu năng (3 cặp WHERE, 3 cặp GROUP BY, 3 cặp HAVING), kèm `EXPLAIN ANALYZE` giải thích:
-xem [`docs/QUERY_OPTIMIZATION.md`](docs/QUERY_OPTIMIZATION.md).
+```powershell
+# Chạy mẫu nhanh 200.000 dòng:
+python src/load_method2_copy.py   --schema m2 --tables title_basics --limit 200000
+python src/load_method2_copy.py   --schema m3 --tables title_basics --limit 200000 --defer-constraints
+python src/load_method1_insert.py --schema m1 --tables title_basics --limit 200000
 
-> **Lưu ý:** không tải được file IMDb thật trong môi trường làm bài, nên số đo trong báo cáo là trên dữ liệu **giả lập đúng schema và định dạng IMDb**
-> (19,2 triệu dòng). Đặt file thật vào `data/imdb/` rồi chạy lại để có số liệu thật (hướng dẫn: mục 8 của báo cáo).
-
-```bash
-export DATASET=imdb DATABASE_URL="postgresql://postgres:matkhau@localhost:5432/bigdata"
-python src/generate_imdb_like.py                # bỏ qua nếu đã có file IMDb thật trong data/imdb/
-python src/load_method2_copy.py --schema imdb --defer-constraints --tables title_basics title_ratings title_episode
-psql -d bigdata -c "SET search_path TO imdb" -f sql/imdb/03_indexes.sql
-python src/query_bench.py --runs 5
+# Hoặc chạy toàn bộ (nạp đủ cả 3 bảng, kiểm chứng checksum, tổng hợp):
+.\run_benchmark.ps1       # Windows PowerShell
+./run_benchmark.sh        # Linux / macOS / Git Bash
 ```

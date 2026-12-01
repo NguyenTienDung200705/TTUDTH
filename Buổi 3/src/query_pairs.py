@@ -1,10 +1,10 @@
-"""Các cặp query CÙNG OUTPUT nhưng KHÁC HIỆU NĂNG, chỉ khác nhau ở một mệnh đề (WHERE / GROUP BY / HAVING).
+"""Các cặp query CÙNG OUTPUT nhưng KHÁC HIỆU NĂNG trên SQLite, chỉ khác nhau ở một mệnh đề (WHERE / GROUP BY / HAVING).
 
 Mỗi cặp được sinh từ MỘT khuôn chung `base` có chỗ trống {X}: câu 'slow' và 'fast' chỉ khác đúng phần
 thay vào {X}, nên chắc chắn không có khác biệt nào khác ngoài mệnh đề đang xét.
-Cả hai câu chạy trên cùng bộ index (sql/imdb/03_indexes.sql).
+Cả hai câu chạy trên cùng bộ index (sql/imdb/03_indexes.sql), với PRAGMA case_sensitive_like = ON.
 
-Dữ liệu: bảng IMDb title_basics, title_ratings, title_episode (schema 'imdb').
+Dữ liệu: bộ IMDb thật (title_basics, title_ratings, title_akas trong SQLite DB data/db/imdb.db).
 """
 
 PAIRS = [
@@ -12,91 +12,81 @@ PAIRS = [
     dict(
         id="W1", clause="WHERE", title="Lọc theo tiền tố chuỗi: hàm trên cột (substr) so với LIKE 'tiền_tố%'",
         base="SELECT tconst, primary_title, start_year\nFROM title_basics\n{X}",
-        slow="WHERE substr(primary_title, 1, 8) = 'The Kalo'",
-        fast="WHERE primary_title LIKE 'The Kalo%'",
-        why="`substr(cột, …)` bọc cột trong một hàm nên PostgreSQL không dùng được B-tree trên `primary_title`, "
-            "buộc đọc tuần tự toàn bảng rồi tính hàm cho từng dòng. `LIKE 'tiền_tố%'` được chuyển thành khoảng "
-            "`>= 'The Kalo' AND < 'The Kalp'` nên đi thẳng vào index (điều kiện: collation C hoặc index `text_pattern_ops`).",
+        slow="WHERE substr(primary_title, 1, 8) = 'Star War'",
+        fast="WHERE primary_title LIKE 'Star War%'",
+        why="`substr(cột, …)` bọc cột trong một hàm nên SQLite không dùng được B-tree trên `primary_title`, "
+            "buộc quét tuần tự toàn bảng (`SCAN title_basics`). Với `PRAGMA case_sensitive_like = ON`, "
+            "`LIKE 'Star War%'` được tối ưu thành tìm kiếm theo khoảng trên `idx_basics_title` (`SEARCH ... USING INDEX`).",
     ),
     dict(
         id="W2", clause="WHERE", title="Phép tính trên cột (runtime*60 >= 10800) so với đưa phép tính sang vế hằng số (runtime >= 180)",
         base="SELECT tconst, primary_title, runtime_minutes\nFROM title_basics\n{X}",
         slow="WHERE runtime_minutes * 60 >= 10800",
         fast="WHERE runtime_minutes >= 180",
-        why="Hai điều kiện tương đương về toán học (số nguyên, NULL đều bị loại ở cả hai), nhưng khi cột nằm trong biểu thức "
-            "thì index trên `runtime_minutes` không còn dùng được. Quy tắc: giữ cột trần ở một vế, chuyển mọi phép tính sang vế hằng số (sargable).",
+        why="Hai điều kiện tương đương về toán học (số nguyên, NULL đều bị loại ở cả hai), "
+            "nhưng khi cột nằm trong biểu thức thì index `idx_basics_runtime` không dùng được. "
+            "Giữ cột trần ở một vế, chuyển phép tính sang vế hằng số để SQLite dùng `SEARCH ... USING INDEX`.",
     ),
     dict(
-        id="W3", clause="WHERE", title="Ép kiểu cột (start_year::text = '1994') so với so sánh đúng kiểu (start_year = 1994)",
+        id="W3", clause="WHERE", title="Ép kiểu cột (CAST(start_year AS TEXT) = '1994') so với so sánh đúng kiểu (start_year = 1994)",
         base="SELECT title_type, count(*) AS n\nFROM title_basics\n{X}\nGROUP BY title_type",
-        slow="WHERE start_year::text = '1994'",
+        slow="WHERE CAST(start_year AS TEXT) = '1994'",
         fast="WHERE start_year = 1994",
-        why="Ép kiểu *cột* sang text (lỗi thường gặp khi lẫn kiểu số/chuỗi) biến điều kiện thành một bộ lọc áp dụng lên TỪNG dòng: "
-            "kế hoạch phải đọc hết ~10 triệu mục của index rồi loại bỏ gần hết (`Rows Removed by Filter` ~3,3 triệu mỗi worker). "
-            "So sánh đúng kiểu `start_year = 1994` được đẩy thành điều kiện của index (`Index Cond`) nên chỉ đọc đúng phần cần thiết. "
-            "Cách sửa: viết hằng số đúng kiểu của cột (hoặc ép kiểu hằng số, không ép cột).",
+        why="Ép kiểu *cột* sang TEXT khiến điều kiện không còn khớp index `idx_basics_year` / `idx_basics_type_year`, "
+            "buộc quét toàn bộ bảng/index rồi lọc từng dòng. So sánh đúng kiểu `start_year = 1994` đi thẳng vào `idx_basics_year`.",
     ),
     # --------------------------------------------------------------- GROUP BY
     dict(
         id="G1", clause="GROUP BY", control=True,
-        title="[Đối chứng] GROUP BY cả cụm cột mô tả so với chỉ GROUP BY khóa chính: PostgreSQL tự loại cột thừa",
-        base="SELECT s.tconst, s.primary_title, s.original_title, s.genres, count(*) AS n_episodes\n"
-             "FROM title_episode e\nJOIN title_basics s ON s.tconst = e.parent_tconst\n{X}",
-        slow="GROUP BY s.tconst, s.primary_title, s.original_title, s.genres",
-        fast="GROUP BY s.tconst",
-        why="`tconst` là khóa chính của `title_basics`, nên các cột còn lại của bảng này phụ thuộc hàm vào nó. "
-            "Ta dự đoán khóa nhóm rộng sẽ chậm hơn, nhưng đo thực tế cho thấy KHÔNG: từ PostgreSQL 9.6 planner tự bỏ các cột thừa "
-            "khỏi GROUP BY khi đã nhóm theo khóa chính, nên hai câu có cùng kế hoạch. Giữ lại làm đối chứng (giả thuyết sai là một kết quả hợp lệ).",
+        title="[Đối chứng] GROUP BY cả cụm cột mô tả so với chỉ GROUP BY khóa duy nhất: so sánh thực tế trên SQLite",
+        base="SELECT b.tconst, b.primary_title, b.original_title, b.genres, count(*) AS n_akas\n"
+             "FROM title_akas a\nJOIN title_basics b ON b.tconst = a.title_id\nWHERE b.start_year = 1994\n{X}",
+        slow="GROUP BY b.tconst, b.primary_title, b.original_title, b.genres",
+        fast="GROUP BY b.tconst",
+        why="Các cột mô tả đều phụ thuộc hàm vào `b.tconst` (khóa duy nhất của `title_basics`). "
+            "Cặp đối chứng này kiểm tra xem SQLite có xử lý tương đương nhau khi khóa nhóm rộng hơn hay không (trên tập 75.498 phim năm 1994).",
     ),
     dict(
         id="G2", clause="GROUP BY", title="Thứ tự cột trong GROUP BY: khớp / không khớp với index (title_type, start_year)",
         base="SELECT title_type, start_year, count(*) AS n\nFROM title_basics\n{X}",
         slow="GROUP BY start_year, title_type",
         fast="GROUP BY title_type, start_year",
-        why="Cả hai câu đều quét index-only trên `(title_type, start_year)`. Nhóm theo đúng thứ tự cột của index thì dữ liệu đi ra đã được "
-            "sắp xếp sẵn và gom tuần tự luôn (GroupAggregate); đổi thứ tự cột thì kế hoạch phải thêm một bước Sort trước khi gom nhóm. "
-            "Chênh lệch khiêm tốn vì chỉ có ~1.164 nhóm, nên bước thêm vào rẻ; xem G3 cho trường hợp nhiều nhóm.",
+        why="Khi thứ tự cột khớp index `idx_basics_type_year (title_type, start_year)`, SQLite quét `COVERING INDEX` đã sắp sẵn "
+            "và gom nhóm trực tiếp mà không cần `USE TEMP B-TREE FOR GROUP BY` như khi đảo ngược thứ tự cột.",
     ),
     dict(
-        id="G3", clause="GROUP BY", title="Thứ tự cột GROUP BY khớp index (parent_tconst, season_number): gom tuần tự so với băm ~1,7 triệu nhóm",
+        id="G3", clause="GROUP BY",
+        title="Thứ tự cột GROUP BY khớp index (title_id, region): quét covering index so với tạo B-tree tạm trên ~3M dòng",
         base="SELECT count(*) AS n_groups, sum(n) AS n_rows, max(n) AS max_n\n"
-             "FROM (SELECT parent_tconst, season_number, count(*) AS n\nFROM title_episode\n{X}) q",
-        verify_base="SELECT parent_tconst, season_number, count(*) AS n\nFROM title_episode\n{X}",
-        slow="GROUP BY season_number, parent_tconst",
-        fast="GROUP BY parent_tconst, season_number",
-        why="Cả hai nhóm cùng một tập cột nên output như nhau. Khi thứ tự khớp index `(parent_tconst, season_number)`, dữ liệu đi ra đã "
-            "được sắp xếp và PostgreSQL chỉ việc gom tuần tự (GroupAggregate), gần như không tốn bộ nhớ. Thứ tự ngược lại không khớp index "
-            "nên phải băm/sắp xếp ~1,7 triệu nhóm; vượt `work_mem` (4 MB) nên bị chia lô (`Batches: 17`) và tràn ra đĩa (hàng chục MB). "
-            "(Truy vấn được bọc `count(*)` ngoài cùng, giống nhau ở cả hai câu, để không tính thời gian truyền ~1 triệu dòng kết quả; "
-            "output đầy đủ vẫn được so sánh riêng.)",
+             "FROM (SELECT title_id, region, count(*) AS n\nFROM title_akas\nWHERE title_id < 'tt0500000'\n{X}) q",
+        slow="GROUP BY region, title_id",
+        fast="GROUP BY title_id, region",
+        why="Khi thứ tự khớp `idx_akas_title_region (title_id, region)`, dữ liệu từ covering index đã sắp sẵn theo nhóm nên gom tuần tự rất gọn. "
+            "Thứ tự ngược lại buộc SQLite dựng thêm `TEMP B-TREE FOR GROUP BY` cho hàng chục triệu nhóm.",
     ),
     # ----------------------------------------------------------------- HAVING
     dict(
         id="H1", clause="HAVING", title="Điều kiện trên giá trị gốc đặt ở HAVING max(...) so với chuyển xuống WHERE",
-        base="SELECT parent_tconst\nFROM title_episode\n{X}",
-        slow="GROUP BY parent_tconst\nHAVING max(season_number) >= 10",
-        fast="WHERE season_number >= 10\nGROUP BY parent_tconst",
-        why="`HAVING max(season_number) >= 10` chỉ lọc SAU khi đã gom nhóm toàn bộ 7,5 triệu dòng. Vì chỉ chọn `parent_tconst`, "
-            "'có ít nhất một tập thuộc mùa ≥ 10' tương đương với việc lọc từng dòng ngay từ đầu bằng WHERE: "
-            "lọc sớm thì lượng dữ liệu đi vào GROUP BY nhỏ hơn rất nhiều (và dùng được index `idx_episode_season`). "
-            "Lưu ý: mức cải thiện phụ thuộc bộ index có sẵn, xem mục 'Độ nhạy' trong báo cáo.",
+        base="SELECT title_id\nFROM title_akas\n{X}",
+        slow="GROUP BY title_id\nHAVING max(ordering) >= 30",
+        fast="WHERE ordering >= 30\nGROUP BY title_id",
+        why="`HAVING max(ordering) >= 30` buộc quét và gom nhóm toàn bộ `title_akas` (>45 triệu dòng) rồi mới lọc. "
+            "Vì `ordering` là `NOT NULL`, lọc sớm ở `WHERE ordering >= 30` giúp SQLite dùng `idx_akas_ordering`, chỉ gom nhóm tập con rất nhỏ.",
     ),
     dict(
         id="H2", clause="HAVING", title="HAVING max(...) sau JOIN so với lọc bằng WHERE trước JOIN",
         base="SELECT b.start_year\nFROM title_ratings r\nJOIN title_basics b ON b.tconst = r.tconst\n{X}",
         slow="GROUP BY b.start_year\nHAVING max(r.num_votes) >= 500000",
         fast="WHERE r.num_votes >= 500000\nGROUP BY b.start_year",
-        why="Cùng nguyên lý như H1 nhưng có JOIN: HAVING buộc nối và gom hơn 1,6 triệu dòng rồi mới bỏ gần hết; "
-            "WHERE cho phép đi theo `idx_ratings_votes`, chỉ lấy vài trăm dòng rồi nối bằng khóa chính.",
+        why="`HAVING` buộc JOIN toàn bộ `title_ratings` (1,74M dòng) với `title_basics` (13M dòng) và gom nhóm rồi mới lọc. "
+            "`WHERE r.num_votes >= 500000` dùng `idx_ratings_votes` lấy đúng 435 dòng rồi mới JOIN.",
     ),
     dict(
-        id="H3", clause="HAVING", control=True, title="[Đối chứng] HAVING trên cột nhóm so với WHERE: PostgreSQL tự tối ưu nên KHÔNG khác nhau",
+        id="H3", clause="HAVING", control=True, title="[Đối chứng] HAVING trên cột nhóm so với WHERE: SQLite tự tối ưu hay không",
         base="SELECT title_type, count(*) AS n\nFROM title_basics\n{X}",
         slow="GROUP BY title_type\nHAVING title_type = 'movie'",
         fast="WHERE title_type = 'movie'\nGROUP BY title_type",
-        why="Điều kiện trong HAVING không chứa hàm tổng hợp được PostgreSQL tự chuyển xuống WHERE khi lập kế hoạch, "
-            "nên hai câu cho cùng kế hoạch và cùng thời gian. Cặp này để nhấn mạnh: chỉ điều kiện CÓ hàm tổng hợp "
-            "(max/min/count…) mới cần tự tay viết lại. Một số hệ khác (vd. MySQL cũ) không tự làm việc này.",
+        why="Điều kiện trên cột nhóm không chứa hàm tổng hợp; trình tối ưu có thể đẩy xuống trước khi gom nhóm hoặc giữ nguyên kế hoạch tùy phiên bản SQLite.",
     ),
 ]
 
@@ -107,12 +97,10 @@ def render(pair: dict, which: str, verify: bool = False) -> str:
 
 
 if __name__ == "__main__":
-    # Xuất mọi cặp query ra SQL thuần để chạy tay:  python src/query_pairs.py > sql/imdb/04_query_pairs.sql
-    print("-- Các cặp query CÙNG OUTPUT, KHÁC HIỆU NĂNG (sinh tự động từ src/query_pairs.py).")
-    print("-- Chạy:  psql -d bigdata -c 'SET search_path TO imdb' -f sql/imdb/04_query_pairs.sql")
-    print("-- Hoặc từng câu:  EXPLAIN (ANALYZE, BUFFERS) <câu query>;\n")
+    print("-- Các cặp query CÙNG OUTPUT, KHÁC HIỆU NĂNG trên SQLite (sinh tự động từ src/query_pairs.py).")
+    print("-- Chạy bằng python src/query_bench.py --runs 3\n")
     for p in PAIRS:
-        tag = "  [ĐỐI CHỨNG: dự kiến KHÔNG khác nhau]" if p.get("control") else ""
+        tag = "  [ĐỐI CHỨNG]" if p.get("control") else ""
         print(f"-- ====== {p['id']} ({p['clause']}): {p['title']}{tag}")
         for which, label in (("slow", "CHẬM"), ("fast", "NHANH")):
             print(f"-- {p['id']} – câu {label}")

@@ -1,68 +1,85 @@
 #!/usr/bin/env python3
-"""CÁCH 2 – Nạp hàng loạt (bulk load) bằng lệnh COPY của PostgreSQL.
+"""CÁCH 2 – Nạp hàng loạt (bulk load) bằng sqlite3 CLI (.import).
 
-Python chỉ còn làm nhiệm vụ "ống dẫn": đọc file theo khối 1 MB và đẩy nguyên khối
-vào luồng COPY ... FROM STDIN. Việc phân tích CSV, chuyển kiểu, ghi trang dữ liệu
-đều do PostgreSQL làm bằng mã C, không qua vòng lặp từng dòng của Python.
-
-Mỗi bảng được nạp trong MỘT giao dịch duy nhất (tất cả hoặc không gì cả).
+Thay vì vòng lặp INSERT từng dòng trong Python, dữ liệu được đẩy thẳng vào bộ phân tích C
+của `sqlite3` CLI thông qua `.import` (chế độ `ascii` tách TAB cho IMDb, `csv` cho dữ liệu shop),
+rồi chuyển kiểu và đổi `\\N` -> NULL ngay trong SQLite.
 
 Ví dụ:
     python src/load_method2_copy.py --schema m2
-    python src/load_method2_copy.py --schema m3 --defer-constraints   # nạp trước, tạo khóa/index sau
+    python src/load_method2_copy.py --schema m3 --defer-constraints
 """
-import itertools
+import subprocess
+import tempfile
+from pathlib import Path
 
-from common import base_parser, open_source, run
-
-CHUNK_BYTES = 1 << 20  # 1 MB
+from common import base_parser, find_sqlite3_cli, open_source, run
 
 
-def load_tsv(conn, table, path, limit):
-    """File TSV kiểu IMDb (có thể .gz): TAB phân tách, '\\N' là NULL, dòng đầu là tiêu đề.
+def _cast_expr(col: str, conv_name: str, is_tsv: bool) -> str:
+    if is_tsv:
+        base = f"NULLIF({col}, '\\N')"
+    else:
+        base = f"NULLIF({col}, '')"
+    if conv_name == "int":
+        return f"CAST({base} AS INTEGER)"
+    if conv_name == "float":
+        return f"CAST({base} AS REAL)"
+    return base
 
-    Dùng FORMAT csv với QUOTE là ký tự điều khiển \\b (không bao giờ xuất hiện trong dữ liệu) để TẮT quy tắc
-    nháy kép, đồng thời KHÔNG dùng FORMAT text vì text coi '\\' là ký tự thoát và sẽ làm mất dấu gạch chéo ngược.
-    Dòng tiêu đề được bỏ ở phía Python để chạy được trên mọi phiên bản PostgreSQL.
-    """
-    cols = ", ".join(c for c, _ in table["columns"])
-    stmt = (f"COPY {table['name']} ({cols}) FROM STDIN "
-            f"WITH (FORMAT csv, DELIMITER E'\\t', QUOTE E'\\b', NULL '\\N')")
-    conn.autocommit = False
-    with open_source(path, binary=True) as f, conn.cursor() as cur:
-        f.readline()  # bỏ tiêu đề
-        with cur.copy(stmt) as cp:
+
+def _conv_kind(fn) -> str:
+    name = getattr(fn, "__name__", "")
+    if fn is int or name in ("nint",):
+        return "int"
+    if fn is float or name in ("nfloat",):
+        return "float"
+    return "str"
+
+
+def load_table(conn, table, path, limit, db_file):
+    sqlite_bin = find_sqlite3_cli()
+    is_tsv = table.get("fmt") == "tsv"
+    cols = [c for c, _ in table["columns"]]
+    stage_cols = ", ".join(f"{c} TEXT" for c in cols)
+    select_exprs = ", ".join(_cast_expr(c, _conv_kind(fn), is_tsv) for c, fn in table["columns"])
+    col_list = ", ".join(cols)
+
+    # Ghi dữ liệu đã giải nén (và cắt --limit nếu có) ra file tạm để sqlite3 .import đọc thẳng
+    conn.commit()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_data = Path(tmpdir) / f"{table['name']}.dat"
+        with open_source(path, binary=True) as fin, open(tmp_data, "wb") as fout:
+            fin.readline()  # bỏ dòng tiêu đề
             if limit:
-                cp.write(b"".join(itertools.islice(f, limit)))
+                for i, line in enumerate(fin):
+                    if i >= limit:
+                        break
+                    fout.write(line)
             else:
-                while chunk := f.read(CHUNK_BYTES):
-                    cp.write(chunk)
-        n = cur.rowcount
-    conn.commit()
-    conn.autocommit = True
-    return n
+                while chunk := fin.read(4 << 20):
+                    fout.write(chunk)
 
+        mode_cmds = (
+            ".mode ascii\n.separator \"\\t\" \"\\n\"\n"
+            if is_tsv else
+            ".mode csv\n"
+        )
+        script = (
+            "PRAGMA journal_mode = WAL;\n"
+            "PRAGMA synchronous = NORMAL;\n"
+            "PRAGMA temp_store = MEMORY;\n"
+            f"CREATE TEMP TABLE _stage ({stage_cols});\n"
+            f"{mode_cmds}"
+            f".import {tmp_data.as_posix()} _stage\n"
+            f"INSERT INTO {table['name']} ({col_list}) SELECT {select_exprs} FROM _stage;\n"
+            "DROP TABLE _stage;\n"
+        )
+        proc = subprocess.run([sqlite_bin, db_file.name], cwd=str(db_file.parent), input=script, text=True, capture_output=True)
+        if proc.returncode != 0:
+            raise SystemExit(f"Lỗi sqlite3 .import bảng {table['name']}:\n{proc.stderr}")
 
-def load_table(conn, table, path, limit):
-    if table.get("fmt") == "tsv":
-        return load_tsv(conn, table, path, limit)
-    cols = ", ".join(c for c, _ in table["columns"])
-    # CSV có dòng tiêu đề; chuỗi rỗng không có dấu nháy được hiểu là NULL
-    stmt = f"COPY {table['name']} ({cols}) FROM STDIN WITH (FORMAT csv, HEADER true)"
-    conn.autocommit = False
-    with open(path, "rb") as f, conn.cursor() as cur:
-        if limit:  # chế độ đo mẫu: chỉ lấy tiêu đề + N dòng đầu
-            data = b"".join(f.readline() for _ in range(limit + 1))
-            with cur.copy(stmt) as cp:
-                cp.write(data)
-        else:
-            with cur.copy(stmt) as cp:
-                while chunk := f.read(CHUNK_BYTES):
-                    cp.write(chunk)
-        n = cur.rowcount
-    conn.commit()
-    conn.autocommit = True
-    return n
+    return conn.execute(f"SELECT count(*) FROM {table['name']}").fetchone()[0]
 
 
 if __name__ == "__main__":

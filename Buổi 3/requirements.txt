@@ -1,3 +1,4 @@
-psycopg[binary]>=3.2
+# Không cần cài thêm driver ngoài: sqlite3 tích hợp sẵn trong Python 3.
+# Chỉ cần numpy/pandas nếu chạy lại các script sinh dữ liệu tổng hợp cũ (generate_*.py).
 numpy>=1.26
 pandas>=2.1

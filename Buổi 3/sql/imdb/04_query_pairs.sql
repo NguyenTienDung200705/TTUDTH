@@ -1,17 +1,16 @@
--- Các cặp query CÙNG OUTPUT, KHÁC HIỆU NĂNG (sinh tự động từ src/query_pairs.py).
--- Chạy:  psql -d bigdata -c 'SET search_path TO imdb' -f sql/imdb/04_query_pairs.sql
--- Hoặc từng câu:  EXPLAIN (ANALYZE, BUFFERS) <câu query>;
+﻿-- Các cặp query CÙNG OUTPUT, KHÁC HIỆU NĂNG trên SQLite (sinh tự động từ src/query_pairs.py).
+-- Chạy bằng python src/query_bench.py --runs 3
 
 -- ====== W1 (WHERE): Lọc theo tiền tố chuỗi: hàm trên cột (substr) so với LIKE 'tiền_tố%'
 -- W1 – câu CHẬM
 SELECT tconst, primary_title, start_year
 FROM title_basics
-WHERE substr(primary_title, 1, 8) = 'The Kalo';
+WHERE substr(primary_title, 1, 8) = 'Star War';
 
 -- W1 – câu NHANH
 SELECT tconst, primary_title, start_year
 FROM title_basics
-WHERE primary_title LIKE 'The Kalo%';
+WHERE primary_title LIKE 'Star War%';
 
 -- ====== W2 (WHERE): Phép tính trên cột (runtime*60 >= 10800) so với đưa phép tính sang vế hằng số (runtime >= 180)
 -- W2 – câu CHẬM
@@ -24,11 +23,11 @@ SELECT tconst, primary_title, runtime_minutes
 FROM title_basics
 WHERE runtime_minutes >= 180;
 
--- ====== W3 (WHERE): Ép kiểu cột (start_year::text = '1994') so với so sánh đúng kiểu (start_year = 1994)
+-- ====== W3 (WHERE): Ép kiểu cột (CAST(start_year AS TEXT) = '1994') so với so sánh đúng kiểu (start_year = 1994)
 -- W3 – câu CHẬM
 SELECT title_type, count(*) AS n
 FROM title_basics
-WHERE start_year::text = '1994'
+WHERE CAST(start_year AS TEXT) = '1994'
 GROUP BY title_type;
 
 -- W3 – câu NHANH
@@ -37,18 +36,20 @@ FROM title_basics
 WHERE start_year = 1994
 GROUP BY title_type;
 
--- ====== G1 (GROUP BY): [Đối chứng] GROUP BY cả cụm cột mô tả so với chỉ GROUP BY khóa chính: PostgreSQL tự loại cột thừa  [ĐỐI CHỨNG: dự kiến KHÔNG khác nhau]
+-- ====== G1 (GROUP BY): [Đối chứng] GROUP BY cả cụm cột mô tả so với chỉ GROUP BY khóa duy nhất: so sánh thực tế trên SQLite  [ĐỐI CHỨNG]
 -- G1 – câu CHẬM
-SELECT s.tconst, s.primary_title, s.original_title, s.genres, count(*) AS n_episodes
-FROM title_episode e
-JOIN title_basics s ON s.tconst = e.parent_tconst
-GROUP BY s.tconst, s.primary_title, s.original_title, s.genres;
+SELECT b.tconst, b.primary_title, b.original_title, b.genres, count(*) AS n_akas
+FROM title_akas a
+JOIN title_basics b ON b.tconst = a.title_id
+WHERE b.start_year = 1994
+GROUP BY b.tconst, b.primary_title, b.original_title, b.genres;
 
 -- G1 – câu NHANH
-SELECT s.tconst, s.primary_title, s.original_title, s.genres, count(*) AS n_episodes
-FROM title_episode e
-JOIN title_basics s ON s.tconst = e.parent_tconst
-GROUP BY s.tconst;
+SELECT b.tconst, b.primary_title, b.original_title, b.genres, count(*) AS n_akas
+FROM title_akas a
+JOIN title_basics b ON b.tconst = a.title_id
+WHERE b.start_year = 1994
+GROUP BY b.tconst;
 
 -- ====== G2 (GROUP BY): Thứ tự cột trong GROUP BY: khớp / không khớp với index (title_type, start_year)
 -- G2 – câu CHẬM
@@ -61,31 +62,33 @@ SELECT title_type, start_year, count(*) AS n
 FROM title_basics
 GROUP BY title_type, start_year;
 
--- ====== G3 (GROUP BY): Thứ tự cột GROUP BY khớp index (parent_tconst, season_number): gom tuần tự so với băm ~1,7 triệu nhóm
+-- ====== G3 (GROUP BY): Thứ tự cột GROUP BY khớp index (title_id, region): quét covering index so với tạo B-tree tạm trên ~3M dòng
 -- G3 – câu CHẬM
 SELECT count(*) AS n_groups, sum(n) AS n_rows, max(n) AS max_n
-FROM (SELECT parent_tconst, season_number, count(*) AS n
-FROM title_episode
-GROUP BY season_number, parent_tconst) q;
+FROM (SELECT title_id, region, count(*) AS n
+FROM title_akas
+WHERE title_id < 'tt0500000'
+GROUP BY region, title_id) q;
 
 -- G3 – câu NHANH
 SELECT count(*) AS n_groups, sum(n) AS n_rows, max(n) AS max_n
-FROM (SELECT parent_tconst, season_number, count(*) AS n
-FROM title_episode
-GROUP BY parent_tconst, season_number) q;
+FROM (SELECT title_id, region, count(*) AS n
+FROM title_akas
+WHERE title_id < 'tt0500000'
+GROUP BY title_id, region) q;
 
 -- ====== H1 (HAVING): Điều kiện trên giá trị gốc đặt ở HAVING max(...) so với chuyển xuống WHERE
 -- H1 – câu CHẬM
-SELECT parent_tconst
-FROM title_episode
-GROUP BY parent_tconst
-HAVING max(season_number) >= 10;
+SELECT title_id
+FROM title_akas
+GROUP BY title_id
+HAVING max(ordering) >= 30;
 
 -- H1 – câu NHANH
-SELECT parent_tconst
-FROM title_episode
-WHERE season_number >= 10
-GROUP BY parent_tconst;
+SELECT title_id
+FROM title_akas
+WHERE ordering >= 30
+GROUP BY title_id;
 
 -- ====== H2 (HAVING): HAVING max(...) sau JOIN so với lọc bằng WHERE trước JOIN
 -- H2 – câu CHẬM
@@ -102,7 +105,7 @@ JOIN title_basics b ON b.tconst = r.tconst
 WHERE r.num_votes >= 500000
 GROUP BY b.start_year;
 
--- ====== H3 (HAVING): [Đối chứng] HAVING trên cột nhóm so với WHERE: PostgreSQL tự tối ưu nên KHÔNG khác nhau  [ĐỐI CHỨNG: dự kiến KHÔNG khác nhau]
+-- ====== H3 (HAVING): [Đối chứng] HAVING trên cột nhóm so với WHERE: SQLite tự tối ưu hay không  [ĐỐI CHỨNG]
 -- H3 – câu CHẬM
 SELECT title_type, count(*) AS n
 FROM title_basics

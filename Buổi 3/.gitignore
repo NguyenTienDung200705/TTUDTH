@@ -5,3 +5,4 @@ __pycache__/
 .env
 data/imdb/*.gz
 data/imdb/*.tsv
+data/db/*.db*

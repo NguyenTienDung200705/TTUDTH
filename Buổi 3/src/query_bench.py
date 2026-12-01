@@ -1,84 +1,100 @@
 #!/usr/bin/env python3
-"""Đo từng cặp query: (1) kiểm tra OUTPUT GIỐNG HỆT, (2) đo thời gian, (3) lấy EXPLAIN (ANALYZE, BUFFERS).
+"""Đo từng cặp query trên SQLite: (1) đảm bảo index tồn tại, (2) kiểm tra OUTPUT GIỐNG HỆT,
+(3) đo thời gian nhiều lần xen kẽ, (4) lấy EXPLAIN QUERY PLAN.
 
-Dùng:  DATASET=imdb python src/query_bench.py [--runs 5] [--only W1 G1 ...]
+Dùng:  python src/query_bench.py [--schema imdb] [--runs 3] [--only W1 W2 ...]
 Kết quả: results/imdb/query_bench.json và results/imdb/query_bench.md
 """
 import argparse
 import json
-import re
+import sqlite3
 import statistics
 import time
 from collections import Counter
 
-import psycopg
-
-from common import DSN, RESULTS_DIR
+from common import RESULTS_DIR, connect, run_sql_file
 from query_pairs import PAIRS, render
 
-SCHEMA = "imdb"
 
-
-def timed(conn, sql):
+def timed(conn: sqlite3.Connection, sql: str):
     t = time.perf_counter()
     rows = conn.execute(sql).fetchall()
     return time.perf_counter() - t, rows
 
 
-def plan_of(conn, sql):
-    return "\n".join(r[0] for r in conn.execute("EXPLAIN (ANALYZE, BUFFERS, SETTINGS) " + sql).fetchall())
+def plan_of(conn: sqlite3.Connection, sql: str) -> str:
+    rows = conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall()
+    return "\n".join(f"{'  ' * r[1]}{r[3]}" for r in rows)
 
 
-def summarize_plan(plan: str) -> dict:
-    ex = re.search(r"Execution Time: ([\d.]+) ms", plan)
-    scans = re.findall(r"(Parallel Seq Scan|Seq Scan|Index Only Scan|Index Scan|Bitmap Index Scan|Bitmap Heap Scan)"
-                       r"(?: using (\S+))?(?: on (\S+))?", plan)
-    aggs = re.findall(r"(HashAggregate|GroupAggregate|Finalize GroupAggregate|Partial HashAggregate|Partial GroupAggregate|Finalize HashAggregate)", plan)
-    return {
-        "execution_ms": float(ex.group(1)) if ex else None,
-        "scans": sorted({f"{s[0]}{' ' + s[1] if s[1] else ''}{' on ' + s[2] if s[2] and not s[1] else ''}" for s in scans}),
-        "aggregates": sorted(set(aggs)),
-        "shared_read": sum(int(x) for x in re.findall(r"shared read=(\d+)", plan.split("\n", 1)[0] + plan)[:1]) if "shared read" in plan else 0,
-        "disk_spill": bool(re.search(r"Disk Usage|Batches: [2-9]|Disk: \d+kB|external", plan)),
-    }
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--only", nargs="*")
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--schema", default="imdb", help="tên file DB trong data/db/<schema>.db (mặc định: imdb)")
+    ap.add_argument("--runs", type=int, default=3, help="số lần đo mỗi câu (mặc định: 3)")
+    ap.add_argument("--only", nargs="*", help="chỉ chạy các cặp này (vd: W1 W2 W3)")
+    ap.add_argument("--skip-indexes", action="store_true", help="bỏ qua bước tạo index 03_indexes.sql")
     args = ap.parse_args()
 
-    conn = psycopg.connect(DSN, autocommit=True)
-    conn.execute(f"SET search_path TO {SCHEMA}")
-    cfg = {k: conn.execute(f"SHOW {k}").fetchone()[0] for k in
-           ["server_version", "work_mem", "shared_buffers", "max_parallel_workers_per_gather", "random_page_cost"]}
+    conn = connect(args.schema)
+    if not args.skip_indexes:
+        print("[setup] Tạo index (sql/imdb/03_indexes.sql) và ANALYZE...", flush=True)
+        run_sql_file(conn, "03_indexes.sql")
+        conn.execute("ANALYZE")
+
+    existing_tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-              for t in ("title_basics", "title_ratings", "title_episode")}
+              for t in ("title_basics", "title_ratings", "title_akas") if t in existing_tables}
+    cfg = {
+        "sqlite_version": sqlite3.sqlite_version,
+        "cache_size": conn.execute("PRAGMA cache_size").fetchone()[0],
+        "journal_mode": conn.execute("PRAGMA journal_mode").fetchone()[0],
+        "case_sensitive_like": "ON",
+    }
+
     results = []
     for p in PAIRS:
         if args.only and p["id"] not in args.only:
             continue
         slow, fast = render(p, "slow"), render(p, "fast")
-        # (1) output phải giống hệt (so sánh dạng đa tập hợp, không phụ thuộc thứ tự dòng)
-        _, rs = timed(conn, render(p, "slow", verify=True))   # output ĐẦY ĐỦ (không qua lớp bọc count) để so sánh
-        _, rf = timed(conn, render(p, "fast", verify=True))
-        same = Counter(rs) == Counter(rf)
-        # (2) đo thời gian: 1 lần chạy nóng (bỏ), rồi xen kẽ slow/fast để công bằng về cache
+
+        # (1) kiểm tra output giống hệt nhau
+        if p.get("verify_in_db"):
+            vs = render(p, "slow", verify=True).rstrip(";")
+            vf = render(p, "fast", verify=True).rstrip(";")
+            diff = conn.execute(
+                f"SELECT count(*) FROM ("
+                f"SELECT * FROM (SELECT * FROM ({vs}) EXCEPT SELECT * FROM ({vf})) "
+                f"UNION ALL "
+                f"SELECT * FROM (SELECT * FROM ({vf}) EXCEPT SELECT * FROM ({vs}))"
+                f")"
+            ).fetchone()[0]
+            same = diff == 0
+            out_rows = conn.execute(slow).fetchone()[0] if p["id"] == "G3" else conn.execute(f"SELECT count(*) FROM ({vs})").fetchone()[0]
+        else:
+            _, rs = timed(conn, render(p, "slow", verify=True))
+            _, rf = timed(conn, render(p, "fast", verify=True))
+            same = Counter(rs) == Counter(rf)
+            out_rows = len(rs)
+
+        # (2) đo thời gian xen kẽ slow / fast
         ts, tf = [], []
         for _ in range(args.runs):
             ts.append(timed(conn, slow)[0])
             tf.append(timed(conn, fast)[0])
-        # (3) kế hoạch thực thi
+
         ps, pf = plan_of(conn, slow), plan_of(conn, fast)
-        r = dict(id=p["id"], clause=p["clause"], control=p.get("control", False), title=p["title"], why=p["why"], slow_sql=slow, fast_sql=fast,
-                 output_rows=len(rs), same_output=same,
-                 slow_s=ts, fast_s=tf, slow_median=statistics.median(ts), fast_median=statistics.median(tf),
-                 speedup=statistics.median(ts) / statistics.median(tf),
-                 slow_plan=ps, fast_plan=pf, slow_sum=summarize_plan(ps), fast_sum=summarize_plan(pf))
+        s_med, f_med = statistics.median(ts), statistics.median(tf)
+        r = dict(
+            id=p["id"], clause=p["clause"], control=p.get("control", False),
+            title=p["title"], why=p["why"], slow_sql=slow, fast_sql=fast,
+            output_rows=out_rows, same_output=same,
+            slow_s=ts, fast_s=tf, slow_median=s_med, fast_median=f_med,
+            speedup=s_med / max(f_med, 1e-6),
+            slow_plan=ps, fast_plan=pf,
+        )
         results.append(r)
         flag = "OUTPUT GIỐNG" if same else "!!! OUTPUT KHÁC !!!"
-        print(f"{p['id']}  {flag} ({len(rs):,} dòng)  chậm={r['slow_median']*1000:9.1f} ms  nhanh={r['fast_median']*1000:9.1f} ms  "
+        print(f"{p['id']}  {flag} ({out_rows:,} dòng)  chậm={s_med*1000:9.1f} ms  nhanh={f_med*1000:9.1f} ms  "
               f"x{r['speedup']:.1f}", flush=True)
 
     out = {"config": cfg, "row_counts": counts, "runs": args.runs, "results": results}
@@ -90,7 +106,7 @@ def main():
         md.append(f"| {r['id']}{' (đối chứng)' if r['control'] else ''} | {r['clause']} | {'giống hệt' if r['same_output'] else '**KHÁC**'} | {r['output_rows']:,} | "
                   f"{r['slow_median']*1000:,.0f} | {r['fast_median']*1000:,.0f} | **{r['speedup']:.1f}×** |")
     (RESULTS_DIR / "query_bench.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    print("\n".join(md))
+    print("\n" + "\n".join(md))
     if not all(r["same_output"] for r in results):
         raise SystemExit("Có cặp query cho output KHÁC nhau!")
 
