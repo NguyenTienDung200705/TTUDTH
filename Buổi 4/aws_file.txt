@@ -1,0 +1,1 @@
+This file is from S:/ and will appear in han-s3-mount-bucket/aws_folder/

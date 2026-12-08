@@ -1,0 +1,19 @@
+# Môi trường ảo
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.pyc
+
+# Bí mật và cấu hình cục bộ
+.env
+*.sqlite3
+*.db
+
+# Hệ điều hành / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
